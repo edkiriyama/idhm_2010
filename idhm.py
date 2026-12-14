@@ -16,7 +16,7 @@ st.set_page_config(
 @st.cache_data
 def carregar_dados():
     # Ajuste o caminho caso o arquivo esteja dentro de uma subpasta 
-    df = pd.read_csv("idhm_2010_tratado.csv")
+    df = pd.read_csv("data/idhm_2010_tratado.csv")
     return df
 
 df = carregar_dados()
