@@ -7,7 +7,9 @@
 
 Dashboard interativo em formato **One Page** desenvolvido em **Python** e **Streamlit** para Análise Exploratória de Dados (EDA) dos **5.564 municípios brasileiros** com base nos dados do **Índice de Desenvolvimento Humano Municipal (IDHM)** de 2010.
 
-🔗 **Acesse o Dashboard Online:** *(Cole aqui a URL gerada no Streamlit Community Cloud)*
+🔗 **Acesse o Dashboard Online:** *(https://idhm2010.streamlit.app/)*
+<img width="1916" height="906" alt="image" src="https://github.com/user-attachments/assets/b54b1b96-92c7-4421-b7f8-8339b8cf4a67" />
+
 
 ---
 
