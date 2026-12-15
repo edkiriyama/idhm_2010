@@ -5,6 +5,8 @@ import plotly.express as px
 import seaborn as sns
 import matplotlib.pyplot as plt
 import requests
+from google import genai
+from google.genai import types
 
 # 1. Configuração da página
 st.set_page_config(
@@ -416,3 +418,115 @@ if len(df_filtrado) > 0:
         """)
 
 st.divider()
+
+# 10. Seção: Assistente IA (Converse com os Dados via Gemini)
+st.subheader("🤖 Assistente Analítico (Converse com os Dados)")
+st.caption("Faça perguntas em linguagem natural sobre municípios, estados, rankings ou comparações com base nos filtros ativos.")
+
+# Busca a chave nos secrets (local ou Streamlit Cloud)
+api_key = st.secrets.get("GEMINI_API_KEY", None)
+if not api_key:
+    api_key = st.sidebar.text_input(
+        "🔑 Google Gemini API Key",
+        type="password",
+        help="Cole sua chave do Google AI Studio para ativar o chatbot."
+    )
+
+if not api_key:
+    st.info("Configure `GEMINI_API_KEY` em `.streamlit/secrets.toml` (ou nos Secrets do Streamlit Cloud) para ativar o assistente.")
+else:
+    client = genai.Client(api_key=api_key)
+
+    # Ferramenta Python (Tool Calling) para consultar o DataFrame filtrado sob demanda
+    def consultar_dados_idhm(
+        uf: str = None,
+        municipio: str = None,
+        classe: str = None,
+        ordenar_por: str = "idhm",
+        ascendente: bool = False,
+        limite: int = 10
+    ) -> str:
+        """Consulta e filtra a tabela de IDHM 2010 dos municípios brasileiros conforme os filtros ativos no dashboard."""
+        resultado = df_filtrado.copy()
+        if uf:
+            resultado = resultado[resultado['uf'].str.contains(uf, case=False, na=False)]
+        if municipio:
+            resultado = resultado[resultado['municipio'].str.contains(municipio, case=False, na=False)]
+        if classe:
+            resultado = resultado[resultado['classe'].str.contains(classe, case=False, na=False)]
+        if ordenar_por in resultado.columns:
+            resultado = resultado.sort_values(by=ordenar_por, ascending=ascendente)
+
+        if resultado.empty:
+            return "Nenhum município encontrado com esses critérios nos filtros atuais."
+
+        return resultado.head(min(limite, 25)).to_markdown(index=False)
+
+    # Contexto dinâmico com as métricas dos filtros ativos
+    resumo_contexto = f"""
+    Você é um analista de dados especialista no Índice de Desenvolvimento Humano Municipal (IDHM 2010 - Brasil).
+    Responda sempre em português, de forma clara, objetiva e baseada exclusivamente nos dados fornecidos.
+
+    Contexto atual dos filtros aplicados no dashboard:
+    - Total de municípios filtrados: {len(df_filtrado)}
+    - Média IDHM Geral: {df_filtrado['idhm'].mean():.3f}
+    - Média IDHM Educação: {df_filtrado['idhm_educacao'].mean():.3f}
+    - Média IDHM Longevidade: {df_filtrado['idhm_longevidade'].mean():.3f}
+    - Média IDHM Renda: {df_filtrado['idhm_renda'].mean():.3f}
+
+    Sempre que o usuário perguntar sobre municípios específicos, rankings, maiores/menores valores ou filtros por estado/classe, utilize a ferramenta `consultar_dados_idhm` antes de responder.
+    """
+
+    # Inicializa o histórico da conversa na sessão
+    if "mensagens_chat" not in st.session_state:
+        st.session_state.mensagens_chat = [
+            {
+                "role": "assistant",
+                "content": "Olá! Posso ajudar você a explorar os dados do IDHM 2010. Pergunte, por exemplo: *'Quais os 5 municípios com maior IDHM Educação?'* ou *'Compare os piores municípios de São Paulo'*."
+            }
+        ]
+
+    # Botão para limpar histórico
+    _, col_chat_btn = st.columns([5, 1])
+    with col_chat_btn:
+        if st.button("🗑️ Limpar chat", use_container_width=True):
+            st.session_state.mensagens_chat = [st.session_state.mensagens_chat[0]]
+            st.rerun()
+
+    # Renderiza as mensagens anteriores
+    for msg in st.session_state.mensagens_chat:
+        with st.chat_message(msg["role"]):
+            st.markdown(msg["content"])
+
+    # Caixa de entrada do chat
+    if pergunta := st.chat_input("Digite sua pergunta sobre os dados do IDHM..."):
+        st.session_state.mensagens_chat.append({"role": "user", "content": pergunta})
+        with st.chat_message("user"):
+            st.markdown(pergunta)
+
+        with st.chat_message("assistant"):
+            with st.spinner("Analisando os dados..."):
+                try:
+                    historico_gemini = [
+                        types.Content(
+                            role="user" if m["role"] == "user" else "model",
+                            parts=[types.Part.from_text(text=m["content"])]
+                        )
+                        for m in st.session_state.mensagens_chat
+                    ]
+
+                    resposta = client.models.generate_content(
+                        model="gemini-3.5-flash-lite",
+                        contents=historico_gemini,
+                        config=types.GenerateContentConfig(
+                            system_instruction=resumo_contexto,
+                            tools=[consultar_dados_idhm],
+                            temperature=0.2
+                        )
+                    )
+                    texto_resposta = resposta.text
+                except Exception as e:
+                    texto_resposta = f"Erro ao consultar o Gemini: {e}"
+
+                st.markdown(texto_resposta)
+                st.session_state.mensagens_chat.append({"role": "assistant", "content": texto_resposta})
