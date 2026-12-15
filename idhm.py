@@ -1,10 +1,13 @@
+import json
+import requests
 import streamlit as st
 import pandas as pd
 import numpy as np
 import plotly.express as px
+from plotly.subplots import make_subplots
+import plotly.graph_objects as go
 import seaborn as sns
 import matplotlib.pyplot as plt
-import requests
 from google import genai
 from google.genai import types
 
@@ -15,98 +18,208 @@ st.set_page_config(
     layout="wide"
 )
 
-# 2. Carregamento dos dados com Cache
+# 2. Carregamento dos dados e malha geográfica com Cache
 @st.cache_data
 def carregar_dados():
-    # Ajuste o caminho caso o arquivo esteja dentro de uma subpasta 
     df = pd.read_csv("data/idhm_2010_tratado.csv")
     return df
 
+@st.cache_data
+def carregar_geojson_brasil():
+    url = "https://raw.githubusercontent.com/codeforamerica/click_that_hood/master/public/data/brazil-states.geojson"
+    response = requests.get(url)
+    response.raise_for_status()
+    return response.json()
+
 df = carregar_dados()
 
-# Ordem hierárquica padrão para filtros e gráficos
 ordem_classes = [
     'Alto Desenvolvimento Humano',
     'Médio Desenvolvimento Humano',
     'Baixo Desenvolvimento Humano'
 ]
 
-# 3. Barra Lateral (Filtros em Cascata)
-st.sidebar.header('Filtros')
+# 3. Barra Lateral: Filtros Dinâmicos e Chave da API
+st.sidebar.header("Filtros")
 
+estados_disponiveis = ["Todos os estados"] + sorted(df['uf'].dropna().unique().tolist())
+estado_selecionado = st.sidebar.selectbox("Estado (UF)", estados_disponiveis)
+
+df_temp_classe = df if estado_selecionado == "Todos os estados" else df[df['uf'] == estado_selecionado]
+classes_presentes = [c for c in ordem_classes if c in df_temp_classe['classe'].unique()]
+classes_disponiveis = ["Todas as classes"] + classes_presentes
+classe_selecionada = st.sidebar.selectbox("Classe de IDHM", classes_disponiveis)
+
+df_temp_mun = df_temp_classe if classe_selecionada == "Todas as classes" else df_temp_classe[df_temp_classe['classe'] == classe_selecionada]
+municipios_disponiveis = ["Todos os municípios"] + sorted(df_temp_mun['municipio'].dropna().unique().tolist())
+municipio_selecionado = st.sidebar.selectbox("Município", municipios_disponiveis)
+
+# Aplicação dos filtros no DataFrame principal
 df_filtrado = df.copy()
+if estado_selecionado != "Todos os estados":
+    df_filtrado = df_filtrado[df_filtrado['uf'] == estado_selecionado]
+if classe_selecionada != "Todas as classes":
+    df_filtrado = df_filtrado[df_filtrado['classe'] == classe_selecionada]
+if municipio_selecionado != "Todos os municípios":
+    df_filtrado = df_filtrado[df_filtrado['municipio'] == municipio_selecionado]
 
-# Filtro 1: Estado (UF)
-ufs_disponiveis = sorted(df_filtrado['uf'].unique())
-categorias_uf = st.sidebar.multiselect(
-    'Estado (UF)', 
-    options=ufs_disponiveis,
-    placeholder="Todos os estados"
-)
-if categorias_uf:
-    df_filtrado = df_filtrado[df_filtrado['uf'].isin(categorias_uf)]
+# Leitura da chave da API Gemini (Secrets ou input na barra lateral)
+api_key = st.secrets.get("GEMINI_API_KEY", None)
+if api_key:
+    api_key = api_key.strip()
+else:
+    st.sidebar.divider()
+    api_key = st.sidebar.text_input(
+        "🔑 Google Gemini API Key",
+        type="password",
+        help="Cole sua chave do Google AI Studio para ativar as análises dinâmicas e o chatbot."
+    )
+    if api_key:
+        api_key = api_key.strip()
 
-# Filtro 2: Classe de IDHM (ordenado de Alto para Baixo)
-classes_disponiveis = [c for c in ordem_classes if c in df_filtrado['classe'].unique()]
-categorias_classe = st.sidebar.multiselect(
-    'Classe de IDHM', 
-    options=classes_disponiveis,
-    placeholder="Todas as classes"
-)
-if categorias_classe:
-    df_filtrado = df_filtrado[df_filtrado['classe'].isin(categorias_classe)]
+# Agregação por Estado (UF) no recorte filtrado (usada nos rankings, mapa e resumo da IA)
+def classificar_idhm(valor):
+    if valor >= 0.800:
+        return 'Alto Desenvolvimento Humano'
+    elif valor >= 0.500:
+        return 'Médio Desenvolvimento Humano'
+    else:
+        return 'Baixo Desenvolvimento Humano'
 
-# Filtro 3: Município
-municipios_disponiveis = sorted(df_filtrado['municipio'].unique())
-categorias_municipio = st.sidebar.multiselect(
-    'Município', 
-    options=municipios_disponiveis,
-    placeholder="Todos os municípios"
-)
-if categorias_municipio:
-    df_filtrado = df_filtrado[df_filtrado['municipio'].isin(categorias_municipio)]
+if len(df_filtrado) > 0:
+    df_idhm_estado = (
+        df_filtrado.groupby('uf', as_index=False)[['idhm', 'idhm_educacao', 'idhm_longevidade', 'idhm_renda']]
+        .mean()
+    )
+    df_idhm_estado['classe'] = df_idhm_estado['idhm'].apply(classificar_idhm)
+else:
+    df_idhm_estado = pd.DataFrame(columns=['uf', 'idhm', 'idhm_educacao', 'idhm_longevidade', 'idhm_renda', 'classe'])
 
-# 4. Cabeçalho e Metodologia
+# 4. Motor de Análises Dinâmicas com IA (Cacheado por recorte filtrado)
+@st.cache_data(show_spinner=False)
+def gerar_analises_dinamicas(resumo_json: str, chave_api: str) -> dict | None:
+    """Gera os 4 blocos de análise textual do dashboard em uma única chamada estruturada ao Gemini."""
+    if not chave_api:
+        return None
+    try:
+        client = genai.Client(api_key=chave_api)
+        prompt = f"""
+        Você é um cientista de dados especialista em indicadores socioeconômicos brasileiros (IDHM 2010).
+        Com base EXCLUSIVAMENTE nos dados resumidos do filtro atual abaixo, gere 4 blocos curtos de análise em Markdown (3 a 4 bullet points cada, usando **negrito** nos termos-chave e crases nos números, ex: `0,750`).
+        Seja objetivo, analítico e adapte o texto exatamente ao recorte filtrado (se for apenas 1 estado, 1 classe ou 1 município, comente especificamente sobre esse recorte).
+
+        Dados do recorte atual:
+        {resumo_json}
+
+        Retorne APENAS um JSON válido com estas exatas 4 chaves (strings em Markdown com bullet points `* `):
+        {{
+            "insights_correlacao": "...",
+            "diagnostico_estatistico": "...",
+            "analise_estados": "...",
+            "leitura_espacial": "..."
+        }}
+        """
+        resposta = client.models.generate_content(
+            model="gemini-3.5-flash-lite",
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                temperature=0.2
+            )
+        )
+        return json.loads(resposta.text)
+    except Exception:
+        return None
+
+if len(df_filtrado) > 0:
+    corr_matrix = df_filtrado[['idhm_educacao', 'idhm_longevidade', 'idhm_renda']].corr() if len(df_filtrado) > 1 else None
+    dist_classes = df_filtrado['classe'].value_counts().to_dict()
+    top_estados = (
+        df_idhm_estado.sort_values(by='idhm', ascending=False)[['uf', 'idhm', 'idhm_educacao', 'idhm_longevidade', 'idhm_renda']]
+        .head(5)
+        .to_dict(orient='records')
+    )
+    base_estados = (
+        df_idhm_estado.sort_values(by='idhm', ascending=True)[['uf', 'idhm', 'idhm_educacao', 'idhm_longevidade', 'idhm_renda']]
+        .head(5)
+        .to_dict(orient='records')
+    )
+
+    resumo_filtro = {
+        "filtros_ativos": {
+            "estado": estado_selecionado,
+            "classe": classe_selecionada,
+            "municipio": municipio_selecionado
+        },
+        "total_municipios": int(len(df_filtrado)),
+        "estados_presentes": df_filtrado['uf'].unique().tolist(),
+        "distribuicao_classes": dist_classes,
+        "estatisticas": {
+            "idhm_geral": {
+                "media": round(float(df_filtrado['idhm'].mean()), 3),
+                "min": round(float(df_filtrado['idhm'].min()), 3),
+                "max": round(float(df_filtrado['idhm'].max()), 3),
+                "std": round(float(df_filtrado['idhm'].std()), 3) if len(df_filtrado) > 1 else 0.0
+            },
+            "educacao": {
+                "media": round(float(df_filtrado['idhm_educacao'].mean()), 3),
+                "min": round(float(df_filtrado['idhm_educacao'].min()), 3),
+                "max": round(float(df_filtrado['idhm_educacao'].max()), 3),
+                "std": round(float(df_filtrado['idhm_educacao'].std()), 3) if len(df_filtrado) > 1 else 0.0
+            },
+            "longevidade": {
+                "media": round(float(df_filtrado['idhm_longevidade'].mean()), 3),
+                "min": round(float(df_filtrado['idhm_longevidade'].min()), 3),
+                "max": round(float(df_filtrado['idhm_longevidade'].max()), 3),
+                "std": round(float(df_filtrado['idhm_longevidade'].std()), 3) if len(df_filtrado) > 1 else 0.0
+            },
+            "renda": {
+                "media": round(float(df_filtrado['idhm_renda'].mean()), 3),
+                "min": round(float(df_filtrado['idhm_renda'].min()), 3),
+                "max": round(float(df_filtrado['idhm_renda'].max()), 3),
+                "std": round(float(df_filtrado['idhm_renda'].std()), 3) if len(df_filtrado) > 1 else 0.0
+            },
+        },
+        "correlacoes": {
+            "renda_educacao": round(float(corr_matrix.loc['idhm_renda', 'idhm_educacao']), 3) if corr_matrix is not None else None,
+            "renda_longevidade": round(float(corr_matrix.loc['idhm_renda', 'idhm_longevidade']), 3) if corr_matrix is not None else None,
+            "educacao_longevidade": round(float(corr_matrix.loc['idhm_educacao', 'idhm_longevidade']), 3) if corr_matrix is not None else None,
+        },
+        "top_5_estados_no_filtro": top_estados,
+        "ultimos_5_estados_no_filtro": base_estados
+    }
+
+    with st.spinner("🤖 Atualizando análises com IA para os filtros selecionados..."):
+        analises_ia = gerar_analises_dinamicas(json.dumps(resumo_filtro, ensure_ascii=False), api_key)
+else:
+    analises_ia = None
+
+# 5. Cabeçalho e Metodologia
 st.title("IDHM - Índice de Desenvolvimento Humano")
 
-with st.expander("ℹ️ O que é o IDHM? (Clique para expandir a metodologia)", expanded=False):
+with st.expander("ℹ️ O que é o IDHM? (Clique para expandir a metodologia)"):
     st.markdown("""
     **Links importantes:** [PNUD Brasil - O que é o IDHM](https://www.undp.org/pt/brazil/o-que-%C3%A9-o-idhm)
-
-    O **Índice de Desenvolvimento Humano Municipal (IDHM)** é uma medida composta de indicadores de três dimensões do desenvolvimento humano: **longevidade, educação e renda**. O índice varia de 0 a 1 — quanto mais próximo de 1, maior o desenvolvimento humano.
-
-    O IDHM brasileiro segue as mesmas três dimensões do IDH Global, mas vai além: adequa a metodologia global ao contexto brasileiro e à disponibilidade de indicadores nacionais. Embora meçam os mesmos fenômenos, os indicadores levados em conta no IDHM são mais adequados para avaliar o desenvolvimento dos municípios brasileiros. Assim, o IDHM — incluindo seus três componentes (**IDHM Longevidade**, **IDHM Educação** e **IDHM Renda**) — conta um pouco da história dos municípios em três importantes dimensões do desenvolvimento humano durante duas décadas da história brasileira.
+    
+    O **Índice de Desenvolvimento Humano Municipal (IDHM)** é uma medida composta de indicadores de três dimensões do desenvolvimento humano: **longevidade, educação e renda**. O índice varia de `0` a `1` — quanto mais próximo de `1`, maior o desenvolvimento humano.
+    
+    O IDHM brasileiro segue as mesmas três dimensões do IDH Global, mas vai além: adequa a metodologia global ao contexto brasileiro e à disponibilidade de indicadores nacionais.
     """)
 
-st.divider()
-
-# 5. Linha de KPIs (Métricas Principais)
-col1, col2, col3, col4, col5 = st.columns(5)
-
-total_municipios = len(df_filtrado)
-media_idhm = df_filtrado['idhm'].mean() if total_municipios > 0 else 0
-media_edu = df_filtrado['idhm_educacao'].mean() if total_municipios > 0 else 0
-media_long = df_filtrado['idhm_longevidade'].mean() if total_municipios > 0 else 0
-media_renda = df_filtrado['idhm_renda'].mean() if total_municipios > 0 else 0
-
-with col1:
-    st.metric(label="Municípios", value=f"{total_municipios:,}".replace(",", "."))
-
-with col2:
-    st.metric(label="IDHM Médio", value=f"{media_idhm:.3f}")
-
-with col3:
-    st.metric(label="IDHM Educação", value=f"{media_edu:.3f}")
-
-with col4:
-    st.metric(label="IDHM Longevidade", value=f"{media_long:.3f}")
-
-with col5:
-    st.metric(label="IDHM Renda", value=f"{media_renda:.3f}")
+# KPIs Principais
+if len(df_filtrado) > 0:
+    kpi1, kpi2, kpi3, kpi4, kpi5 = st.columns(5)
+    kpi1.metric("Municípios", f"{len(df_filtrado):,}".replace(",", "."))
+    kpi2.metric("IDHM Médio", f"{df_filtrado['idhm'].mean():.3f}")
+    kpi3.metric("IDHM Educação", f"{df_filtrado['idhm_educacao'].mean():.3f}")
+    kpi4.metric("IDHM Longevidade", f"{df_filtrado['idhm_longevidade'].mean():.3f}")
+    kpi5.metric("IDHM Renda", f"{df_filtrado['idhm_renda'].mean():.3f}")
+else:
+    st.warning("Nenhum município encontrado para a combinação de filtros selecionada.")
 
 st.divider()
 
-# 6. Seção: Correlação entre os Pilares do IDHM
+# 6. Seção: Correlação entre os Pilares do IDHM (Scatterplots)
 st.subheader("Correlação entre os Pilares do IDHM")
 
 proporcao_sec1 = [1.8, 1.0]
@@ -176,7 +289,6 @@ with col_graf1:
         axes[2].set_ylabel('IDHM Educação', fontsize=9.5)
         axes[2].grid(True, linestyle='--', alpha=0.3)
 
-        # Legenda única centralizada abaixo dos três gráficos
         handles, labels = axes[2].get_legend_handles_labels()
         axes[2].get_legend().remove()
         fig_scatter.legend(
@@ -196,155 +308,159 @@ with col_graf1:
         st.info("Selecione mais de um município nos filtros para visualizar os gráficos de dispersão.")
 
 with col_texto1:
-    st.markdown("#### Principais Insights")
-    st.markdown("""
-    * **Renda × Educação (Relação mais forte):** Apresenta a nuvem mais estreita e inclinada; maiores níveis de renda municipal caminham diretamente junto com melhores índices educacionais.
-    * **Renda × Longevidade:** Mesmo municípios com Renda baixa (`0,40` a `0,55`) já atingem patamares intermediários de Longevidade (`0,67` a `0,80`), mostrando que avanços básicos de saúde superam a geração de renda local.
-    * **Educação × Longevidade:** Exibe maior dispersão vertical — para uma mesma faixa de longevidade (ex.: `0,75`), a educação varia amplamente de `0,25` a `0,65`, confirmando a educação como o maior gargalo estrutural.
-    * **Alto Desenvolvimento (verde):** Exige desempenho simultaneamente elevado nos três eixos (Renda > `0,80`, Longevidade > `0,85` e Educação > `0,73`).
-    """)
+    st.markdown("#### Principais Insights ✨")
+    if analises_ia and analises_ia.get("insights_correlacao"):
+        st.markdown(analises_ia["insights_correlacao"])
+    else:
+        st.markdown("""
+        * **Renda × Educação (Relação mais forte):** Apresenta a nuvem mais estreita e inclinada; maiores níveis de renda municipal caminham diretamente junto com melhores índices educacionais.
+        * **Renda × Longevidade:** Mesmo municípios com Renda baixa (`0,40` a `0,55`) já atingem patamares intermediários de Longevidade (`0,67` a `0,80`), mostrando que avanços básicos de saúde superam a geração de renda local.
+        * **Educação × Longevidade:** Exibe maior dispersão vertical — para uma mesma faixa de longevidade (ex.: `0,75`), a educação varia amplamente de `0,25` a `0,65`, confirmando a educação como o maior gargalo estrutural.
+        * **Alto Desenvolvimento (verde):** Exige desempenho simultaneamente elevado nos três eixos (Renda > `0,80`, Longevidade > `0,85` e Educação > `0,73`).
+        """)
 
 st.divider()
 
 # 7. Seção: Distribuição por Classe e Estatística Descritiva
 st.subheader("Distribuição por Classe e Estatística Descritiva")
 
-col_dist, col_desc, col_analise2 = st.columns([1.1, 1.2, 1], gap="medium")
+if len(df_filtrado) > 0:
+    proporcao_sec2 = [1.0, 1.3, 1.0]
+    col_graf2, col_tab2, col_texto2 = st.columns(proporcao_sec2, gap="medium")
 
-with col_dist:
-    st.markdown("#### Municípios por Classe")
-    if len(df_filtrado) > 0:
+    with col_graf2:
         contagem_classes = (
             df_filtrado['classe']
             .value_counts()
-            .reindex(ordem_classes, fill_value=0)
+            .reindex(ordem_classes)
+            .dropna()
             .reset_index()
         )
         contagem_classes.columns = ['Classe', 'Quantidade']
-        contagem_classes['Percentual'] = (contagem_classes['Quantidade'] / len(df_filtrado) * 100).round(1)
+        contagem_classes['Percentual'] = (contagem_classes['Quantidade'] / contagem_classes['Quantidade'].sum()) * 100
         contagem_classes['Texto'] = contagem_classes.apply(
-            lambda r: f"{r['Quantidade']:,}".replace(",", ".") + f" ({r['Percentual']}%)", axis=1
+            lambda r: f"{int(r['Quantidade']):,}".replace(",", ".") + f" ({r['Percentual']:.1f}%)", axis=1
         )
 
-        fig_bar = px.bar(
+        cores_barras = {
+            'Alto Desenvolvimento Humano': '#2ca02c',
+            'Médio Desenvolvimento Humano': '#1f77b4',
+            'Baixo Desenvolvimento Humano': '#ff7f0e'
+        }
+
+        fig_bar_classe = px.bar(
             contagem_classes,
-            x='Quantidade',
-            y='Classe',
-            orientation='h',
-            text='Texto',
+            x='Classe',
+            y='Quantidade',
             color='Classe',
-            color_discrete_map={
-                'Alto Desenvolvimento Humano': '#2ca02c',
-                'Médio Desenvolvimento Humano': '#1f77b4',
-                'Baixo Desenvolvimento Humano': '#ff7f0e'
-            }
+            color_discrete_map=cores_barras,
+            text='Texto',
+            title="Municípios por Faixa de IDHM"
         )
-        fig_bar.update_traces(textposition='outside', cliponaxis=False)
-        fig_bar.update_layout(
+        fig_bar_classe.update_traces(textposition='outside', cliponaxis=False)
+        fig_bar_classe.update_layout(
             showlegend=False,
-            xaxis_title="Nº de Municípios",
-            yaxis_title="",
-            height=280,
-            margin=dict(l=0, r=60, t=10, b=10)
+            xaxis_title="",
+            yaxis_title="Nº de Municípios",
+            height=380,
+            margin=dict(t=40, b=20, l=10, r=10)
         )
-        st.plotly_chart(fig_bar, use_container_width=True)
-    else:
-        st.warning("Nenhum dado encontrado para os filtros selecionados.")
+        st.plotly_chart(fig_bar_classe, use_container_width=True)
 
-with col_desc:
-    st.markdown("#### Estatística Descritiva")
-    if len(df_filtrado) > 0:
-        cols_numericas = {
-            'idhm': 'IDHM',
+    with col_tab2:
+        st.markdown("#### Resumo Estatístico")
+        colunas_stats = {
+            'idhm': 'IDHM Geral',
             'idhm_educacao': 'Educação',
             'idhm_longevidade': 'Longevidade',
             'idhm_renda': 'Renda'
         }
-        df_desc = df_filtrado[list(cols_numericas.keys())].rename(columns=cols_numericas).describe().round(2)
-        df_desc.index = ['Contagem', 'Média', 'Desvio Padrão', 'Mínimo', '25% (Q1)', 'Mediana (50%)', '75% (Q3)', 'Máximo']
-        
-        st.dataframe(df_desc, use_container_width=True, height=318)
+        df_stats = df_filtrado[list(colunas_stats.keys())].rename(columns=colunas_stats).describe().round(3)
+        df_stats.index = ['Contagem', 'Média', 'Desvio Padrão', 'Mínimo', '25% (Q1)', '50% (Mediana)', '75% (Q3)', 'Máximo']
+        st.dataframe(df_stats, use_container_width=True, height=318)
 
-with col_analise2:
-    st.markdown("#### Diagnóstico Estatístico")
-    st.markdown("""
-    * **Concentração na faixa Média:** No panorama nacional, **98,6%** dos municípios (`5.488`) estão no nível Médio; **Alto** (`44`) e **Baixo** (`32`) representam juntos menos de **1,5%**.
-    * **Educação como gargalo:** Apresenta a menor média (`0,56`), o piso mais crítico (`0,21`) e a maior dispersão (`std = 0,09`) entre todos os pilares.
-    * **Longevidade consolidada:** Lidera com média `0,80`, menor desigualdade (`std = 0,04`) e piso elevado (`0,67`).
-    * **Equilíbrio média × mediana:** A proximidade entre média e `50%` em todos os pilares indica distribuições sem distorções extremas.
-    """)
+    with col_texto2:
+        st.markdown("#### Diagnóstico Estatístico ✨")
+        if analises_ia and analises_ia.get("diagnostico_estatistico"):
+            st.markdown(analises_ia["diagnostico_estatistico"])
+        else:
+            st.markdown("""
+            * **Concentração na faixa Média:** No panorama nacional, **98,6% dos municípios (`5.488`)** estão no nível Médio; **Alto (`44`)** e **Baixo (`32`)** representam juntos menos de **1,5%**.
+            * **Educação como gargalo:** Apresenta a menor média (`0,56`), o piso mais crítico (`0,21`) e a maior dispersão (`std = 0,09`) entre todos os pilares.
+            * **Longevidade consolidada:** Lidera com média `0,80`, menor desigualdade (`std = 0,04`) e piso elevado (`0,67`).
+            * **Equilíbrio média × mediana:** A proximidade entre média e `50%` em todos os pilares indica distribuições sem distorções extremas.
+            """)
 
 st.divider()
 
 # 8. Seção: Ranking Médio por Estado (UF)
 st.subheader("Ranking Médio por Estado (UF)")
 
-if len(df_filtrado) > 0:
-    colunas_media = ['idhm', 'idhm_educacao', 'idhm_longevidade', 'idhm_renda']
-    df_idhm_estado = df_filtrado.groupby('uf', as_index=False)[colunas_media].mean().round(3)
+if len(df_idhm_estado) > 0:
+    indicadores_uf = [
+        ('idhm', 'IDHM Geral'),
+        ('idhm_educacao', 'IDHM - Educação'),
+        ('idhm_longevidade', 'IDHM - Longevidade'),
+        ('idhm_renda', 'IDHM - Renda')
+    ]
 
-    def idhm_class(row):
-        if row['idhm'] >= 0.8:
-            return 'Alto Desenvolvimento Humano'
-        elif row['idhm'] <= 0.499:
-            return 'Baixo Desenvolvimento Humano'
-        else:
-            return 'Médio Desenvolvimento Humano'
+    fig_uf = make_subplots(
+        rows=2,
+        cols=2,
+        subplot_titles=[titulo for _, titulo in indicadores_uf],
+        vertical_spacing=0.09,
+        horizontal_spacing=0.11
+    )
 
-    df_idhm_estado['classe'] = df_idhm_estado.apply(idhm_class, axis=1)
+    posicoes = [(1, 1), (1, 2), (2, 1), (2, 2)]
 
-    def plot_ranking_uf(df_estado, coluna, titulo):
-        df_ord = df_estado.sort_values(by=coluna, ascending=False)
-        paleta = sns.color_palette('mako', len(df_ord)).as_hex()
-        
-        fig = px.bar(
-            df_ord,
-            x='uf',
-            y=coluna,
-            color='uf',
-            color_discrete_sequence=paleta,
-            hover_data={'classe': True, coluna: ':.3f'},
-            title=titulo
+    for (col_ind, titulo), (row_idx, col_idx) in zip(indicadores_uf, posicoes):
+        df_ord = df_idhm_estado.sort_values(by=col_ind, ascending=True)
+        fig_uf.add_trace(
+            go.Bar(
+                x=df_ord[col_ind],
+                y=df_ord['uf'],
+                orientation='h',
+                marker=dict(
+                    color=df_ord[col_ind],
+                    colorscale='YlGnBu',
+                    cmin=0.45,
+                    cmax=0.90
+                ),
+                text=df_ord[col_ind],
+                texttemplate=' %{x:.3f}',
+                textposition='outside',
+                textfont=dict(size=11.5),
+                cliponaxis=False,
+                name=titulo,
+                showlegend=False
+            ),
+            row=row_idx,
+            col=col_idx
         )
-        fig.update_layout(
-            showlegend=False,
-            xaxis_title="",
-            yaxis_title="Média",
-            yaxis_range=[0, 1],
-            xaxis_tickangle=-45,
-            height=340,
-            margin=dict(l=10, r=10, t=40, b=10)
-        )
-        return fig
+        fig_uf.update_xaxes(range=[0, 1.08], row=row_idx, col=col_idx)
+        fig_uf.update_yaxes(dtick=1, tickfont=dict(size=11), row=row_idx, col=col_idx)
 
-    col_uf1, col_uf2 = st.columns(2, gap="medium")
-    with col_uf1:
-        st.plotly_chart(plot_ranking_uf(df_idhm_estado, 'idhm', '1. IDHM Geral por Estado'), use_container_width=True)
-    with col_uf2:
-        st.plotly_chart(plot_ranking_uf(df_idhm_estado, 'idhm_longevidade', '2. IDHM - Longevidade por Estado'), use_container_width=True)
+    altura_uf = max(420, len(df_idhm_estado) * 36)
+    fig_uf.update_layout(
+        height=altura_uf,
+        uniformtext_minsize=11,
+        uniformtext_mode='show',
+        margin=dict(l=10, r=30, t=40, b=20)
+    )
+    st.plotly_chart(fig_uf, use_container_width=True)
 
-    col_uf3, col_uf4 = st.columns(2, gap="medium")
-    with col_uf3:
-        st.plotly_chart(plot_ranking_uf(df_idhm_estado, 'idhm_educacao', '3. IDHM - Educação por Estado'), use_container_width=True)
-    with col_uf4:
-        st.plotly_chart(plot_ranking_uf(df_idhm_estado, 'idhm_renda', '4. IDHM - Renda (Riqueza) por Estado'), use_container_width=True)
-
-    st.markdown("#### Análise Comparativa entre Estados")
-    st.markdown("""
-    * **Destaque único no Alto Desenvolvimento:** O **Distrito Federal** lidera todos os indicadores e é a única UF com média geral acima de `0,80` (**Alto Desenvolvimento Humano**).
-    * **Polarização Regional:** Os estados do **Sul, Sudeste e Centro-Oeste** ocupam as 11 primeiras posições no IDHM geral, enquanto **Norte e Nordeste** concentram as menores médias (entre `0,56` e `0,64`).
-    * **Escala padronizada (0 a 1):** Ao comparar os gráficos na mesma escala, fica visível que a **Longevidade** mantém patamar elevado em todo o país, enquanto **Educação** e **Renda** explicam a maior parte da distância entre o topo e a base do ranking.
-    """)
+    st.markdown("#### Análise Comparativa entre Estados ✨")
+    if analises_ia and analises_ia.get("analise_estados"):
+        st.markdown(analises_ia["analise_estados"])
+    else:
+        st.markdown("""
+        * **Destaque único no Alto Desenvolvimento:** O **Distrito Federal** lidera todos os indicadores e é a única UF com média geral acima de `0,80` (**Alto Desenvolvimento Humano**).
+        * **Polarização Regional:** Os estados do **Sul, Sudeste e Centro-Oeste** ocupam as 11 primeiras posições no IDHM geral, enquanto **Norte e Nordeste** concentram as menores médias (entre `0,56` e `0,64`).
+        * **Escala padronizada (0 a 1):** Ao comparar os gráficos na mesma escala, fica visível que a **Longevidade** mantém patamar elevado em todo o país, enquanto **Educação** e **Renda** explicam a maior parte da distância entre o topo e a base do ranking.
+        """)
 
 st.divider()
-
-# Função com cache para carregar a malha geográfica (GeoJSON) dos estados brasileiros
-@st.cache_data
-def carregar_geojson_brasil():
-    url = "https://raw.githubusercontent.com/codeforamerica/click_that_hood/master/public/data/brazil-states.geojson"
-    response = requests.get(url)
-    response.raise_for_status()
-    return response.json()
 
 # 9. Seção: Distribuição Espacial por Estado (Mapa Coroplético)
 st.subheader("Distribuição Espacial por Estado (UF)")
@@ -410,12 +526,15 @@ if len(df_filtrado) > 0:
             st.error(f"Não foi possível carregar a malha geográfica do mapa: {e}")
 
     with col_analise_mapa:
-        st.markdown("#### Leitura Espacial e Regional")
-        st.markdown("""
-        * **Contraste Norte–Sul imediato:** A escala semântica evidencia a divisão territorial — estados do **Centro-Sul** concentram-se nos tons **amarelo-esverdeados** (acima de `0,68`), enquanto **Norte e Nordeste** predominam em tons **alaranjados/avermelhados** (`0,56` a `0,64`).
-        * **Destaque do Distrito Federal:** Aparece em **verde escuro** no centro do país como a única unidade federativa na faixa de **Alto Desenvolvimento Humano** (`0,824`).
-        * **Mudança de camada (Educação vs. Longevidade):** Ao alternar o seletor acima para **Longevidade**, o mapa inteiro fica predominantemente **verde** (`> 0,76`). Já em **Educação**, o Norte e o Nordeste ficam em **vermelho intenso**, apontando visualmente o principal gargalo regional.
-        """)
+        st.markdown("#### Leitura Espacial e Regional ✨")
+        if analises_ia and analises_ia.get("leitura_espacial"):
+            st.markdown(analises_ia["leitura_espacial"])
+        else:
+            st.markdown("""
+            * **Contraste Norte–Sul imediato:** A escala semântica evidencia a divisão territorial — estados do **Centro-Sul** concentram-se nos tons **amarelo-esverdeados** (acima de `0,68`), enquanto **Norte e Nordeste** predominam em tons **alaranjados/avermelhados** (`0,56` a `0,64`).
+            * **Destaque do Distrito Federal:** Aparece em **verde escuro** no centro do país como a única unidade federativa na faixa de **Alto Desenvolvimento Humano** (`0,824`).
+            * **Mudança de camada (Educação vs. Longevidade):** Ao alternar o seletor acima para **Longevidade**, o mapa inteiro fica predominantemente **verde** (`> 0,76`). Já em **Educação**, o Norte e o Nordeste ficam em **vermelho intenso**, apontando visualmente o principal gargalo regional.
+            """)
 
 st.divider()
 
@@ -423,21 +542,11 @@ st.divider()
 st.subheader("🤖 Assistente Analítico (Converse com os Dados)")
 st.caption("Faça perguntas em linguagem natural sobre municípios, estados, rankings ou comparações com base nos filtros ativos.")
 
-# Busca a chave nos secrets (local ou Streamlit Cloud)
-api_key = st.secrets.get("GEMINI_API_KEY", None)
 if not api_key:
-    api_key = st.sidebar.text_input(
-        "🔑 Google Gemini API Key",
-        type="password",
-        help="Cole sua chave do Google AI Studio para ativar o chatbot."
-    )
-
-if not api_key:
-    st.info("Configure `GEMINI_API_KEY` em `.streamlit/secrets.toml` (ou nos Secrets do Streamlit Cloud) para ativar o assistente.")
+    st.info("Configure `GEMINI_API_KEY` em `.streamlit/secrets.toml` (ou insira sua chave na barra lateral) para ativar o assistente e as análises dinâmicas.")
 else:
     client = genai.Client(api_key=api_key)
 
-    # Ferramenta Python (Tool Calling) para consultar o DataFrame filtrado sob demanda
     def consultar_dados_idhm(
         uf: str = None,
         municipio: str = None,
@@ -462,12 +571,14 @@ else:
 
         return resultado.head(min(limite, 25)).to_markdown(index=False)
 
-    # Contexto dinâmico com as métricas dos filtros ativos
     resumo_contexto = f"""
     Você é um analista de dados especialista no Índice de Desenvolvimento Humano Municipal (IDHM 2010 - Brasil).
     Responda sempre em português, de forma clara, objetiva e baseada exclusivamente nos dados fornecidos.
 
     Contexto atual dos filtros aplicados no dashboard:
+    - Estado selecionado: {estado_selecionado}
+    - Classe selecionada: {classe_selecionada}
+    - Município selecionado: {municipio_selecionado}
     - Total de municípios filtrados: {len(df_filtrado)}
     - Média IDHM Geral: {df_filtrado['idhm'].mean():.3f}
     - Média IDHM Educação: {df_filtrado['idhm_educacao'].mean():.3f}
@@ -477,7 +588,6 @@ else:
     Sempre que o usuário perguntar sobre municípios específicos, rankings, maiores/menores valores ou filtros por estado/classe, utilize a ferramenta `consultar_dados_idhm` antes de responder.
     """
 
-    # Inicializa o histórico da conversa na sessão
     if "mensagens_chat" not in st.session_state:
         st.session_state.mensagens_chat = [
             {
@@ -486,19 +596,16 @@ else:
             }
         ]
 
-    # Botão para limpar histórico
     _, col_chat_btn = st.columns([5, 1])
     with col_chat_btn:
         if st.button("🗑️ Limpar chat", use_container_width=True):
             st.session_state.mensagens_chat = [st.session_state.mensagens_chat[0]]
             st.rerun()
 
-    # Renderiza as mensagens anteriores
     for msg in st.session_state.mensagens_chat:
         with st.chat_message(msg["role"]):
             st.markdown(msg["content"])
 
-    # Caixa de entrada do chat
     if pergunta := st.chat_input("Digite sua pergunta sobre os dados do IDHM..."):
         st.session_state.mensagens_chat.append({"role": "user", "content": pergunta})
         with st.chat_message("user"):
