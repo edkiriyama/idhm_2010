@@ -538,7 +538,7 @@ if len(df_filtrado) > 0:
 
 st.divider()
 
-# 10. Seção: Assistente IA (Converse com os Dados via Gemini)
+# 10. Seção: Assistente IA (Converse com os Dados via Gemini - Sem roubo de foco no carregamento)
 st.subheader("🤖 Assistente Analítico (Converse com os Dados)")
 st.caption("Faça perguntas em linguagem natural sobre municípios, estados, rankings ou comparações com base nos filtros ativos.")
 
@@ -606,34 +606,41 @@ else:
         with st.chat_message(msg["role"]):
             st.markdown(msg["content"])
 
-    if pergunta := st.chat_input("Digite sua pergunta sobre os dados do IDHM..."):
+    with st.form("form_chat_idhm", clear_on_submit=True):
+        col_input, col_envio = st.columns([6, 1])
+        with col_input:
+            pergunta = st.text_input(
+                "Pergunta",
+                placeholder="Digite sua pergunta sobre os dados do IDHM...",
+                label_visibility="collapsed"
+            )
+        with col_envio:
+            enviado = st.form_submit_button("Enviar", use_container_width=True)
+
+    if enviado and pergunta.strip():
         st.session_state.mensagens_chat.append({"role": "user", "content": pergunta})
-        with st.chat_message("user"):
-            st.markdown(pergunta)
-
-        with st.chat_message("assistant"):
-            with st.spinner("Analisando os dados..."):
-                try:
-                    historico_gemini = [
-                        types.Content(
-                            role="user" if m["role"] == "user" else "model",
-                            parts=[types.Part.from_text(text=m["content"])]
-                        )
-                        for m in st.session_state.mensagens_chat
-                    ]
-
-                    resposta = client.models.generate_content(
-                        model="gemini-3.5-flash-lite",
-                        contents=historico_gemini,
-                        config=types.GenerateContentConfig(
-                            system_instruction=resumo_contexto,
-                            tools=[consultar_dados_idhm],
-                            temperature=0.2
-                        )
+        with st.spinner("Analisando os dados..."):
+            try:
+                historico_gemini = [
+                    types.Content(
+                        role="user" if m["role"] == "user" else "model",
+                        parts=[types.Part.from_text(text=m["content"])]
                     )
-                    texto_resposta = resposta.text
-                except Exception as e:
-                    texto_resposta = f"Erro ao consultar o Gemini: {e}"
+                    for m in st.session_state.mensagens_chat
+                ]
 
-                st.markdown(texto_resposta)
-                st.session_state.mensagens_chat.append({"role": "assistant", "content": texto_resposta})
+                resposta = client.models.generate_content(
+                    model="gemini-3.5-flash-lite",
+                    contents=historico_gemini,
+                    config=types.GenerateContentConfig(
+                        system_instruction=resumo_contexto,
+                        tools=[consultar_dados_idhm],
+                        temperature=0.2
+                    )
+                )
+                texto_resposta = resposta.text
+            except Exception as e:
+                texto_resposta = f"Erro ao consultar o Gemini: {e}"
+
+            st.session_state.mensagens_chat.append({"role": "assistant", "content": texto_resposta})
+            st.rerun()
