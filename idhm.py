@@ -4,6 +4,7 @@ import numpy as np
 import plotly.express as px
 import seaborn as sns
 import matplotlib.pyplot as plt
+import requests
 
 # 1. Configuração da página
 st.set_page_config(
@@ -332,5 +333,86 @@ if len(df_filtrado) > 0:
     * **Polarização Regional:** Os estados do **Sul, Sudeste e Centro-Oeste** ocupam as 11 primeiras posições no IDHM geral, enquanto **Norte e Nordeste** concentram as menores médias (entre `0,56` e `0,64`).
     * **Escala padronizada (0 a 1):** Ao comparar os gráficos na mesma escala, fica visível que a **Longevidade** mantém patamar elevado em todo o país, enquanto **Educação** e **Renda** explicam a maior parte da distância entre o topo e a base do ranking.
     """)
+
+st.divider()
+
+# Função com cache para carregar a malha geográfica (GeoJSON) dos estados brasileiros
+@st.cache_data
+def carregar_geojson_brasil():
+    url = "https://raw.githubusercontent.com/codeforamerica/click_that_hood/master/public/data/brazil-states.geojson"
+    response = requests.get(url)
+    response.raise_for_status()
+    return response.json()
+
+# 9. Seção: Distribuição Espacial por Estado (Mapa Coroplético)
+st.subheader("Distribuição Espacial por Estado (UF)")
+
+if len(df_filtrado) > 0:
+    proporcao_mapa = [1.6, 1.0]
+    col_mapa, col_analise_mapa = st.columns(proporcao_mapa, gap="large")
+
+    with col_mapa:
+        opcoes_mapa = {
+            'IDHM Geral': 'idhm',
+            'IDHM - Educação': 'idhm_educacao',
+            'IDHM - Longevidade': 'idhm_longevidade',
+            'IDHM - Renda': 'idhm_renda'
+        }
+        indicador_selecionado = st.radio(
+            "Selecione o indicador para visualizar no mapa:",
+            options=list(opcoes_mapa.keys()),
+            horizontal=True
+        )
+        coluna_mapa = opcoes_mapa[indicador_selecionado]
+
+        try:
+            geojson_br = carregar_geojson_brasil()
+
+            fig_mapa = px.choropleth(
+                df_idhm_estado,
+                geojson=geojson_br,
+                locations='uf',
+                featureidkey='properties.name',
+                color=coluna_mapa,
+                color_continuous_scale='RdYlGn',
+                range_color=[0.45, 0.90],
+                hover_name='uf',
+                hover_data={
+                    'uf': False,
+                    'classe': True,
+                    'idhm': ':.3f',
+                    'idhm_educacao': ':.3f',
+                    'idhm_longevidade': ':.3f',
+                    'idhm_renda': ':.3f'
+                },
+                labels={
+                    'idhm': 'IDHM Geral',
+                    'idhm_educacao': 'Educação',
+                    'idhm_longevidade': 'Longevidade',
+                    'idhm_renda': 'Renda',
+                    'classe': 'Classificação'
+                }
+            )
+            fig_mapa.update_geos(
+                fitbounds="locations",
+                visible=False
+            )
+            fig_mapa.update_layout(
+                height=460,
+                margin=dict(l=0, r=0, t=10, b=0),
+                coloraxis_colorbar=dict(title=indicador_selecionado)
+            )
+            st.plotly_chart(fig_mapa, use_container_width=True)
+
+        except Exception as e:
+            st.error(f"Não foi possível carregar a malha geográfica do mapa: {e}")
+
+    with col_analise_mapa:
+        st.markdown("#### Leitura Espacial e Regional")
+        st.markdown("""
+        * **Contraste Norte–Sul imediato:** A escala semântica evidencia a divisão territorial — estados do **Centro-Sul** concentram-se nos tons **amarelo-esverdeados** (acima de `0,68`), enquanto **Norte e Nordeste** predominam em tons **alaranjados/avermelhados** (`0,56` a `0,64`).
+        * **Destaque do Distrito Federal:** Aparece em **verde escuro** no centro do país como a única unidade federativa na faixa de **Alto Desenvolvimento Humano** (`0,824`).
+        * **Mudança de camada (Educação vs. Longevidade):** Ao alternar o seletor acima para **Longevidade**, o mapa inteiro fica predominantemente **verde** (`> 0,76`). Já em **Educação**, o Norte e o Nordeste ficam em **vermelho intenso**, apontando visualmente o principal gargalo regional.
+        """)
 
 st.divider()
