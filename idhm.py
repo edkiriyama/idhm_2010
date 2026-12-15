@@ -106,52 +106,81 @@ st.divider()
 # 6. Seção: Correlação entre os Pilares do IDHM
 st.subheader("Correlação entre os Pilares do IDHM")
 
-col_graf1, col_texto1 = st.columns([1.3, 1], gap="large")
+proporcao_sec1 = [1.4, 1.0]
+col_graf1, col_texto1 = st.columns(proporcao_sec1, gap="large")
 
 with col_graf1:
     if len(df_filtrado) > 1:
-        colunas_pilares = ['idhm_educacao', 'idhm_longevidade', 'idhm_renda']
-        
         paleta_classes = {
             'Alto Desenvolvimento Humano': '#2ca02c',
             'Médio Desenvolvimento Humano': '#1f77b4',
             'Baixo Desenvolvimento Humano': '#ff7f0e'
         }
 
-        fig_pair = sns.pairplot(
-            df_filtrado,
-            vars=colunas_pilares,
+        fig_scatter, axes = plt.subplots(1, 2, figsize=(10, 4.3), sharey=True)
+
+        # Gráfico 1: Renda x Educação
+        sns.scatterplot(
+            data=df_filtrado,
+            x='idhm_educacao',
+            y='idhm_renda',
             hue='classe',
             hue_order=ordem_classes,
-            corner=True,
             palette=paleta_classes,
-            plot_kws={'alpha': 0.6, 's': 25},
-            height=2.2
+            alpha=0.65,
+            s=30,
+            ax=axes[0],
+            legend=False
         )
-        
-        rotulos = {
-            'idhm_educacao': 'Educação',
-            'idhm_longevidade': 'Longevidade',
-            'idhm_renda': 'Renda'
-        }
-        for ax in fig_pair.axes.flatten():
-            if ax is not None:
-                ax.set_xlabel(rotulos.get(ax.get_xlabel(), ax.get_xlabel()))
-                ax.set_ylabel(rotulos.get(ax.get_ylabel(), ax.get_ylabel()))
+        axes[0].set_title('Renda × Educação', fontsize=12, fontweight='bold')
+        axes[0].set_xlabel('IDHM Educação', fontsize=10)
+        axes[0].set_ylabel('IDHM Renda', fontsize=10)
+        axes[0].grid(True, linestyle='--', alpha=0.3)
 
-        st.pyplot(fig_pair.fig, use_container_width=True)
-        plt.close(fig_pair.fig)
+        # Gráfico 2: Renda x Longevidade
+        sns.scatterplot(
+            data=df_filtrado,
+            x='idhm_longevidade',
+            y='idhm_renda',
+            hue='classe',
+            hue_order=ordem_classes,
+            palette=paleta_classes,
+            alpha=0.65,
+            s=30,
+            ax=axes[1],
+            legend=True
+        )
+        axes[1].set_title('Renda × Longevidade', fontsize=12, fontweight='bold')
+        axes[1].set_xlabel('IDHM Longevidade', fontsize=10)
+        axes[1].set_ylabel('')
+        axes[1].grid(True, linestyle='--', alpha=0.3)
+
+        # Legenda única centralizada abaixo dos dois gráficos
+        handles, labels = axes[1].get_legend_handles_labels()
+        axes[1].get_legend().remove()
+        fig_scatter.legend(
+            handles,
+            labels,
+            loc='lower center',
+            ncol=3,
+            frameon=False,
+            bbox_to_anchor=(0.5, -0.06),
+            fontsize=9.5
+        )
+
+        plt.tight_layout()
+        st.pyplot(fig_scatter, use_container_width=True)
+        plt.close(fig_scatter)
     else:
-        st.info("Selecione mais de um município nos filtros para visualizar a matriz de correlação e densidade.")
+        st.info("Selecione mais de um município nos filtros para visualizar os gráficos de dispersão.")
 
 with col_texto1:
     st.markdown("#### Principais Insights")
     st.markdown("""
-    * **Educação × Renda (Relação mais forte):** Apresenta a tendência linear mais estreita; municípios com maior renda tendem a registrar os melhores índices educacionais.
-    * **Longevidade na frente:** É o pilar com patamar mais elevado (concentração acima de `0.80`), alcançando bons níveis mesmo em municípios onde Renda e Educação ainda são baixas.
-    * **Desigualdade na Renda:** A curva de densidade bimodal (picos próximos a `0.57` e `0.71`) evidencia a forte disparidade econômica regional entre os municípios.
-    * **Gargalo da Educação:** Possui a maior amplitude (`~0.20` a `0.82`) e as menores médias, sendo o fator que mais puxa municípios para a faixa de **Baixo Desenvolvimento** (laranja).
-    * **Alto Desenvolvimento (verde):** Exige desempenho simultaneamente elevado nos três pilares (Renda > `0.80`, Longevidade > `0.85` e Educação > `0.73`).
+    * **Renda × Educação (Relação mais linear):** Apresenta a dispersão mais estreita e inclinada; avanços na renda municipal caminham diretamente junto com melhores índices educacionais.
+    * **Renda × Longevidade (Patamar elevado):** Mesmo municípios com Renda baixa (`0,40` a `0,55`) já alcançam níveis intermediários ou altos de Longevidade (`0,67` a `0,80`), indicando que políticas de saúde básica avançaram mais rápido que a renda.
+    * **Gargalo da Educação:** Possui a maior amplitude horizontal (`~0,20` a `0,82`), sendo o fator que mais empurra municípios para a faixa de **Baixo Desenvolvimento** (laranja).
+    * **Alto Desenvolvimento (verde):** Concentra-se estritamente no canto superior direito de ambos os gráficos, exigindo simultaneamente Renda > `0,80`, Longevidade > `0,85` e Educação > `0,73`.
     """)
 
 st.divider()
