@@ -106,7 +106,7 @@ st.divider()
 # 6. Seção: Correlação entre os Pilares do IDHM
 st.subheader("Correlação entre os Pilares do IDHM")
 
-proporcao_sec1 = [1.4, 1.0]
+proporcao_sec1 = [1.8, 1.0]
 col_graf1, col_texto1 = st.columns(proporcao_sec1, gap="large")
 
 with col_graf1:
@@ -117,7 +117,7 @@ with col_graf1:
             'Baixo Desenvolvimento Humano': '#ff7f0e'
         }
 
-        fig_scatter, axes = plt.subplots(1, 2, figsize=(10, 4.3), sharey=True)
+        fig_scatter, axes = plt.subplots(1, 3, figsize=(13.5, 4.2))
 
         # Gráfico 1: Renda x Educação
         sns.scatterplot(
@@ -128,13 +128,13 @@ with col_graf1:
             hue_order=ordem_classes,
             palette=paleta_classes,
             alpha=0.65,
-            s=30,
+            s=25,
             ax=axes[0],
             legend=False
         )
-        axes[0].set_title('Renda × Educação', fontsize=12, fontweight='bold')
-        axes[0].set_xlabel('IDHM Educação', fontsize=10)
-        axes[0].set_ylabel('IDHM Renda', fontsize=10)
+        axes[0].set_title('Renda × Educação', fontsize=11.5, fontweight='bold')
+        axes[0].set_xlabel('IDHM Educação', fontsize=9.5)
+        axes[0].set_ylabel('IDHM Renda', fontsize=9.5)
         axes[0].grid(True, linestyle='--', alpha=0.3)
 
         # Gráfico 2: Renda x Longevidade
@@ -146,25 +146,43 @@ with col_graf1:
             hue_order=ordem_classes,
             palette=paleta_classes,
             alpha=0.65,
-            s=30,
+            s=25,
             ax=axes[1],
-            legend=True
+            legend=False
         )
-        axes[1].set_title('Renda × Longevidade', fontsize=12, fontweight='bold')
-        axes[1].set_xlabel('IDHM Longevidade', fontsize=10)
-        axes[1].set_ylabel('')
+        axes[1].set_title('Renda × Longevidade', fontsize=11.5, fontweight='bold')
+        axes[1].set_xlabel('IDHM Longevidade', fontsize=9.5)
+        axes[1].set_ylabel('IDHM Renda', fontsize=9.5)
         axes[1].grid(True, linestyle='--', alpha=0.3)
 
-        # Legenda única centralizada abaixo dos dois gráficos
-        handles, labels = axes[1].get_legend_handles_labels()
-        axes[1].get_legend().remove()
+        # Gráfico 3: Educação x Longevidade
+        sns.scatterplot(
+            data=df_filtrado,
+            x='idhm_longevidade',
+            y='idhm_educacao',
+            hue='classe',
+            hue_order=ordem_classes,
+            palette=paleta_classes,
+            alpha=0.65,
+            s=25,
+            ax=axes[2],
+            legend=True
+        )
+        axes[2].set_title('Educação × Longevidade', fontsize=11.5, fontweight='bold')
+        axes[2].set_xlabel('IDHM Longevidade', fontsize=9.5)
+        axes[2].set_ylabel('IDHM Educação', fontsize=9.5)
+        axes[2].grid(True, linestyle='--', alpha=0.3)
+
+        # Legenda única centralizada abaixo dos três gráficos
+        handles, labels = axes[2].get_legend_handles_labels()
+        axes[2].get_legend().remove()
         fig_scatter.legend(
             handles,
             labels,
             loc='lower center',
             ncol=3,
             frameon=False,
-            bbox_to_anchor=(0.5, -0.06),
+            bbox_to_anchor=(0.5, -0.08),
             fontsize=9.5
         )
 
@@ -177,10 +195,10 @@ with col_graf1:
 with col_texto1:
     st.markdown("#### Principais Insights")
     st.markdown("""
-    * **Renda × Educação (Relação mais linear):** Apresenta a dispersão mais estreita e inclinada; avanços na renda municipal caminham diretamente junto com melhores índices educacionais.
-    * **Renda × Longevidade (Patamar elevado):** Mesmo municípios com Renda baixa (`0,40` a `0,55`) já alcançam níveis intermediários ou altos de Longevidade (`0,67` a `0,80`), indicando que políticas de saúde básica avançaram mais rápido que a renda.
-    * **Gargalo da Educação:** Possui a maior amplitude horizontal (`~0,20` a `0,82`), sendo o fator que mais empurra municípios para a faixa de **Baixo Desenvolvimento** (laranja).
-    * **Alto Desenvolvimento (verde):** Concentra-se estritamente no canto superior direito de ambos os gráficos, exigindo simultaneamente Renda > `0,80`, Longevidade > `0,85` e Educação > `0,73`.
+    * **Renda × Educação (Relação mais forte):** Apresenta a nuvem mais estreita e inclinada; maiores níveis de renda municipal caminham diretamente junto com melhores índices educacionais.
+    * **Renda × Longevidade:** Mesmo municípios com Renda baixa (`0,40` a `0,55`) já atingem patamares intermediários de Longevidade (`0,67` a `0,80`), mostrando que avanços básicos de saúde superam a geração de renda local.
+    * **Educação × Longevidade:** Exibe maior dispersão vertical — para uma mesma faixa de longevidade (ex.: `0,75`), a educação varia amplamente de `0,25` a `0,65`, confirmando a educação como o maior gargalo estrutural.
+    * **Alto Desenvolvimento (verde):** Exige desempenho simultaneamente elevado nos três eixos (Renda > `0,80`, Longevidade > `0,85` e Educação > `0,73`).
     """)
 
 st.divider()
